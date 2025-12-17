@@ -1,0 +1,825 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"/>
+  <title>脇おにぎりシューティング 10 STAGES</title>
+  <style>
+    :root{ --fg:#f3f3f3; --muted:#b9b9b9; --line:#ffffff1a; }
+    body{
+      margin:0; overflow:hidden;
+      font-family: system-ui, -apple-system, "Noto Sans JP", "Yu Gothic", sans-serif;
+      background:#000; color:var(--fg);
+      touch-action:none;
+    }
+    canvas{ display:block; width:100vw; height:100vh; }
+    .hud{
+      position:fixed; inset:14px 14px auto 14px; z-index:10;
+      display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between;
+      pointer-events:none;
+    }
+    .pill{
+      pointer-events:auto;
+      background:#0b0b0bcc; border:1px solid var(--line);
+      padding:10px 12px; border-radius:999px; font-size:12px; color:var(--muted);
+      display:flex; gap:10px; align-items:center;
+      backdrop-filter: blur(6px);
+    }
+    .pill b{ color:var(--fg); }
+    .btn{
+      pointer-events:auto;
+      cursor:pointer; border:1px solid #ffffff22; background:#0b0b0bcc; color:var(--fg);
+      padding:10px 12px; border-radius:999px; font-size:12px;
+    }
+    .btn:hover{ border-color:#ffffff6a; }
+    .panel{
+      position:fixed; inset:0; display:none; place-items:center;
+      background:#000000b0; padding:18px; z-index:20;
+    }
+    .panel.open{ display:grid; }
+    .card{
+      width:min(820px,100%);
+      background: linear-gradient(180deg,#101010,#070707);
+      border:1px solid #ffffff22;
+      border-radius:22px;
+      box-shadow:0 40px 140px #000000aa;
+      overflow:hidden;
+    }
+    .cardHeader{
+      padding:14px 16px; border-bottom:1px solid var(--line);
+      display:flex; justify-content:space-between; gap:10px; align-items:flex-start;
+    }
+    .cardHeader h2{ margin:0; font-size:16px; }
+    .cardBody{ padding:16px; display:grid; gap:12px; }
+    .cardBody p{ margin:0; color:var(--muted); line-height:1.8; font-size:13px; white-space:pre-wrap; }
+    .row{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .hint{ font-size:12px; color:var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div class="pill">
+      <b>脇おにぎりシューティング</b>
+      <span>移動: WASD/矢印</span>
+      <span>照準: マウス/右タッチ</span>
+      <span>集中: Shift</span>
+    </div>
+    <div class="row">
+      <div class="pill">STAGE <b id="stageText">1</b>/10</div>
+      <div class="pill">HP <b id="hpText">100</b></div>
+      <div class="pill">SCORE <b id="scoreText">0</b></div>
+
+      <!-- ★ボスHP（ボス出現時のみ表示） -->
+      <div class="pill" id="bossHud" style="display:none;">BOSS HP <b id="bossHpText">-</b></div>
+
+      <button class="btn" id="muteBtn">音 ON/OFF</button>
+      <button class="btn" id="pauseBtn">一時停止</button>
+      <button class="btn" id="restartBtn">最初から</button>
+    </div>
+  </div>
+
+  <canvas id="c"></canvas>
+
+  <div class="panel open" id="panel">
+    <div class="card">
+      <div class="cardHeader">
+        <h2 id="pTitle">スタート</h2>
+        <button class="btn" id="pClose">閉じる</button>
+      </div>
+      <div class="cardBody">
+        <p id="pText"></p>
+        <div class="row">
+          <button class="btn" id="pPrimary">開始</button>
+          <button class="btn" id="pSecondary">最初から</button>
+        </div>
+        <div class="hint">
+          BGM: Music/bgm.mp3（ループ） / 自射撃SE: seshot.mp3 / 敵射撃SE: seenemyshot.mp3\n
+          画像：background.png / enemy1-4.png / boss10.png / boss20.png / wakioni.png
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  // ===== Canvas (HiDPI) =====
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  function resize(){
+    const dpr = Math.max(1, devicePixelRatio||1);
+    canvas.width = Math.floor(innerWidth*dpr);
+    canvas.height = Math.floor(innerHeight*dpr);
+    canvas.style.width = innerWidth+"px";
+    canvas.style.height = innerHeight+"px";
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  addEventListener("resize", resize); resize();
+
+  // ===== UI =====
+  const stageText = document.getElementById("stageText");
+  const hpText = document.getElementById("hpText");
+  const scoreText = document.getElementById("scoreText");
+  const bossHud = document.getElementById("bossHud");
+  const bossHpText = document.getElementById("bossHpText");
+
+  const muteBtn = document.getElementById("muteBtn");
+  const pauseBtn = document.getElementById("pauseBtn");
+  const restartBtn = document.getElementById("restartBtn");
+
+  const panel = document.getElementById("panel");
+  const pTitle = document.getElementById("pTitle");
+  const pText = document.getElementById("pText");
+  const pClose = document.getElementById("pClose");
+  const pPrimary = document.getElementById("pPrimary");
+  const pSecondary = document.getElementById("pSecondary");
+
+  // ===== Helpers =====
+  function clamp(v,a,b){ return Math.max(a, Math.min(b,v)); }
+  function dist2(ax,ay,bx,by){ const dx=ax-bx, dy=ay-by; return dx*dx+dy*dy; }
+
+  // ===== Assets (images) =====
+  function loadImg(src){
+    const img = new Image();
+    img._ok = false;
+    img.onload = () => img._ok = true;
+    img.onerror = () => img._ok = false;
+    img.src = src;
+    return img;
+  }
+  const bgImg = loadImg("./background.png");
+  const playerImg = loadImg("./wakioni.png");
+  const enemyImgs = [loadImg("./enemy1.png"), loadImg("./enemy2.png"), loadImg("./enemy3.png"), loadImg("./enemy4.png")];
+  const boss10Img = loadImg("./boss10.png");
+  const boss20Img = loadImg("./boss20.png");
+
+  // ===== Audio =====
+  const bgm = new Audio("./Music/bgm.mp3");
+  bgm.loop = true; bgm.volume = 0.35;
+
+  const sePlayerShot = new Audio("./seshot.mp3");
+  sePlayerShot.volume = 0.55;
+
+  const seEnemyShot = new Audio("./seenemyshot.mp3");
+  seEnemyShot.volume = 0.45;
+
+  let soundEnabled = true;
+
+  function playSE(aud){
+    if(!soundEnabled) return;
+    try{
+      const a = aud.cloneNode(true);
+      a.volume = aud.volume;
+      a.play().catch(()=>{});
+    }catch(e){}
+  }
+  function setSound(on){
+    soundEnabled = on;
+    muteBtn.textContent = on ? "音 ON/OFF" : "音 OFF（クリックでON）";
+    if(!on){ try{ bgm.pause(); }catch(e){} }
+    else { if(!paused) bgm.play().catch(()=>{}); }
+  }
+  muteBtn.onclick = () => setSound(!soundEnabled);
+
+  // ===== Controls =====
+  const keys = new Set();
+  addEventListener("keydown", (e)=>{
+    const k = e.key.toLowerCase();
+    if(["arrowup","arrowdown","arrowleft","arrowright"," ","shift"].includes(k)) e.preventDefault();
+    keys.add(k);
+    if(k==="p") togglePause();
+    if(k==="escape") togglePause(true);
+  });
+  addEventListener("keyup", (e)=> keys.delete(e.key.toLowerCase()));
+
+  // Aim + mobile sticks
+  const aim = { x: innerWidth*0.5, y: innerHeight*0.35, active:false };
+  let touchMoveId=null, touchAimId=null;
+  const moveStick = { active:false, vx:0, vy:0, _sx:0, _sy:0 };
+
+  canvas.addEventListener("mousemove", (e)=>{ aim.x=e.clientX; aim.y=e.clientY; });
+  canvas.addEventListener("mousedown", ()=> aim.active=true);
+  addEventListener("mouseup", ()=> aim.active=false);
+
+  canvas.addEventListener("touchstart", (e)=>{
+    e.preventDefault();
+    for(const t of e.changedTouches){
+      if(t.clientX < innerWidth*0.5 && touchMoveId===null){
+        touchMoveId=t.identifier;
+        moveStick.active=true; moveStick._sx=t.clientX; moveStick._sy=t.clientY;
+        moveStick.vx=0; moveStick.vy=0;
+      }else if(touchAimId===null){
+        touchAimId=t.identifier;
+        aim.active=true; aim.x=t.clientX; aim.y=t.clientY;
+      }
+    }
+  }, {passive:false});
+
+  canvas.addEventListener("touchmove", (e)=>{
+    e.preventDefault();
+    for(const t of e.changedTouches){
+      if(t.identifier===touchMoveId){
+        const dx=t.clientX-moveStick._sx;
+        const dy=t.clientY-moveStick._sy;
+        const max=70;
+        moveStick.vx=clamp(dx/max,-1,1);
+        moveStick.vy=clamp(dy/max,-1,1);
+      }else if(t.identifier===touchAimId){
+        aim.x=t.clientX; aim.y=t.clientY;
+      }
+    }
+  }, {passive:false});
+
+  canvas.addEventListener("touchend", (e)=>{
+    e.preventDefault();
+    for(const t of e.changedTouches){
+      if(t.identifier===touchMoveId){
+        touchMoveId=null; moveStick.active=false; moveStick.vx=0; moveStick.vy=0;
+      }else if(t.identifier===touchAimId){
+        touchAimId=null; aim.active=false;
+      }
+    }
+  }, {passive:false});
+
+  // ===== Game State =====
+  const MAX_STAGE = 10;
+  const BOSS_STAGES = new Set([5, 10]); // ★ボスは5と10
+
+  let paused = true;
+  let stage = 1;
+  let score = 0;
+
+  const player = {
+    x: innerWidth*0.5, y: innerHeight*0.78,
+    r: 18, hp: 100,
+    inv: 0, fireCD: 0,
+    slow: false
+  };
+
+  const bullets=[], ebullets=[], enemies=[], particles=[];
+  let stageKills=0, stageTarget=14, spawnAcc=0;
+
+  // 10ステージ用カーブ + テンポUP
+  function stageParams(s){
+    const t = (s-1)/9; // 0..1
+
+    const enemyHP = Math.round(1 + 5*(t*t));         // 1..6
+    const enemySpeed = 90 + 220*t;                   // 90..310
+    const spawnRate = 1.6 + 3.6*(t*t);               // 1.6..5.2 /sec
+    const bulletRate = 0.12 + 0.70*t;                // shooting frequency
+    const enemyBulletSpeed = 150 + 260*t;            // 150..410
+    const patterns = (s>=4?1:0) + (s>=7?1:0) + (s>=9?1:0); // unlock earlier
+    const playerFire = 10.5 + 5.5*t;                 // 10.5..16
+    const playerBulletSpeed = 560 + 140*t;           // 560..700
+
+    // ★テンポUP（ここをさらに削りたいなら数値を下げてOK）
+    const target = Math.round(10 + s*0.9 + 3*t);      // fast clear
+
+    return { enemyHP, enemySpeed, spawnRate, bulletRate, enemyBulletSpeed, patterns, playerFire, playerBulletSpeed, target };
+  }
+  let sp = stageParams(stage);
+
+  function spawnParticle(x,y,n=10){
+    for(let i=0;i<n;i++){
+      particles.push({ x,y, vx:(Math.random()*2-1)*240, vy:(Math.random()*2-1)*240, life:0.6+Math.random()*0.5 });
+    }
+  }
+
+  function pickEnemySprite(){ return enemyImgs[Math.floor(Math.random()*enemyImgs.length)]; }
+
+  function spawnEnemy(kind="basic"){
+    const side = Math.floor(Math.random()*4);
+    const pad = 60;
+    let x,y;
+    if(side===0){ x=Math.random()*innerWidth; y=-pad; }
+    if(side===1){ x=innerWidth+pad; y=Math.random()*innerHeight*0.65; }
+    if(side===2){ x=Math.random()*innerWidth; y=innerHeight*0.02 - pad; }
+    if(side===3){ x=-pad; y=Math.random()*innerHeight*0.65; }
+
+    const r = (kind==="tank") ? 28 : 20;
+    const hp = (kind==="tank") ? sp.enemyHP*6 : sp.enemyHP;
+    const speed = (kind==="tank") ? sp.enemySpeed*0.65 : sp.enemySpeed;
+
+    enemies.push({ kind, x,y, r, hp, maxhp:hp, speed, shootCD:Math.random()*0.9, phase:Math.random()*Math.PI*2, sprite:pickEnemySprite() });
+  }
+
+  function spawnBoss(stageNum){
+    const img = (stageNum===5) ? boss10Img : boss20Img;
+    const boss = {
+      kind:"boss",
+      stageNum,
+      x: innerWidth*0.5,
+      y: innerHeight*0.22,
+      r: (stageNum===5 ? 64 : 74),
+      hp: (stageNum===5 ? 380 : 580),
+      maxhp: (stageNum===5 ? 380 : 580),
+      shootCD: 0.6,
+      phase: Math.random()*Math.PI*2,
+      sprite: img
+    };
+    enemies.push(boss);
+  }
+
+  function startStage(s){
+    stage = s;
+    sp = stageParams(stage);
+
+    stageKills = 0;
+    stageTarget = sp.target;
+    spawnAcc = 0;
+
+    bullets.length=0; ebullets.length=0; enemies.length=0; particles.length=0;
+
+    player.hp = Math.min(100, player.hp + 18);
+    player.inv = 0.8;
+
+    if(BOSS_STAGES.has(stage)){
+      spawnBoss(stage);
+    }
+
+    updateHUD();
+  }
+
+  function resetGame(){
+    stage = 1; score = 0;
+    player.x = innerWidth*0.5; player.y = innerHeight*0.78;
+    player.hp = 100; player.inv = 1.1;
+    startStage(1);
+  }
+
+  function playerShoot(){
+    const tx = aim.x ?? innerWidth*0.5;
+    const ty = aim.y ?? innerHeight*0.35;
+    let dx = tx - player.x, dy = ty - player.y;
+    const len = Math.hypot(dx,dy) || 1;
+    dx/=len; dy/=len;
+
+    const baseAng = Math.atan2(dy,dx);
+    const spread = stage>=5 ? 0.06 : 0.03;
+    const ang = baseAng + (Math.random()*2-1)*spread;
+
+    const vx = Math.cos(ang) * sp.playerBulletSpeed;
+    const vy = Math.sin(ang) * sp.playerBulletSpeed;
+
+    bullets.push({ x:player.x, y:player.y, vx, vy, r:6, life:1.0 });
+    playSE(sePlayerShot);
+
+    // 6面以降：3way
+    if(stage>=6){
+      const off = 0.18;
+      for(const a of [baseAng-off, baseAng+off]){
+        bullets.push({ x:player.x, y:player.y, vx:Math.cos(a)*sp.playerBulletSpeed, vy:Math.sin(a)*sp.playerBulletSpeed, r:5, life:0.95 });
+      }
+    }
+  }
+
+  function enemyShoot(e){
+    let dx = player.x - e.x, dy = player.y - e.y;
+    const len = Math.hypot(dx,dy) || 1;
+    dx/=len; dy/=len;
+    const ang0 = Math.atan2(dy,dx);
+
+    const baseSpeed = sp.enemyBulletSpeed * (e.kind==="boss" ? 1.15 : 1.0);
+    const make = (ang, speedMul=1) => {
+      ebullets.push({ x:e.x, y:e.y, vx:Math.cos(ang)*baseSpeed*speedMul, vy:Math.sin(ang)*baseSpeed*speedMul, r:6, life:4 });
+    };
+
+    if(e.kind==="boss"){
+      playSE(seEnemyShot);
+
+      if(e.stageNum===5){
+        make(ang0, 1.0);
+        const fan=6, width=0.85;
+        for(let i=0;i<fan;i++){
+          const a = ang0 - width/2 + (i/(fan-1))*width;
+          make(a, 0.92);
+        }
+        if(Math.random()<0.25){
+          const n=10;
+          for(let i=0;i<n;i++) make((i/n)*Math.PI*2 + e.phase*0.25, 0.78);
+        }
+      } else {
+        make(ang0, 1.0);
+
+        if(Math.random()<0.65){
+          const n = 16 + Math.floor(12*Math.random());
+          for(let i=0;i<n;i++) make((i/n)*Math.PI*2 + e.phase*0.35, 0.82);
+        }
+
+        const fan = 10;
+        const width = 1.25;
+        const t = performance.now()/1000;
+        for(let i=0;i<fan;i++){
+          const a = ang0 - width/2 + (i/(fan-1))*width + Math.sin(t*1.35)*0.24;
+          make(a, 0.92);
+        }
+      }
+      return;
+    }
+
+    const p = sp.patterns;
+    playSE(seEnemyShot);
+
+    if(p===0){
+      make(ang0);
+    } else if(p===1){
+      for(const a of [ang0-0.22, ang0, ang0+0.22]) make(a, 0.95);
+    } else if(p===2){
+      for(const a of [ang0-0.32, ang0-0.16, ang0, ang0+0.16, ang0+0.32]) make(a, 0.92);
+      if(Math.random()<0.18){
+        const n=8;
+        for(let i=0;i<n;i++) make((i/n)*Math.PI*2 + e.phase, 0.75);
+      }
+    } else {
+      const fan=7, width=0.95;
+      for(let i=0;i<fan;i++){
+        const a = ang0 - width/2 + (i/(fan-1))*width;
+        make(a, 0.9);
+      }
+      if(Math.random()<0.25){
+        const n=10;
+        for(let i=0;i<n;i++) make((i/n)*Math.PI*2 + e.phase*0.5, 0.78);
+      }
+    }
+  }
+
+  function updateHUD(){
+    stageText.textContent = String(stage);
+    hpText.textContent = String(Math.max(0, Math.floor(player.hp)));
+    scoreText.textContent = String(score);
+
+    // ★BOSS HP 数値表示（ボスがいる時だけ）
+    const boss = enemies.find(e => e.kind === "boss");
+    if(boss){
+      bossHud.style.display = "flex";
+      bossHpText.textContent = `${Math.max(0, Math.floor(boss.hp))}/${Math.floor(boss.maxhp)}`;
+    }else{
+      bossHud.style.display = "none";
+    }
+  }
+
+  function openPanel(title, text, primary="続ける", secondary="最初から"){
+    pTitle.textContent = title;
+    pText.textContent = text;
+    pPrimary.textContent = primary;
+    pSecondary.textContent = secondary;
+    panel.classList.add("open");
+  }
+  function closePanel(){ panel.classList.remove("open"); }
+
+  function nextStage(){
+    if(stage >= MAX_STAGE){ winGame(); return; }
+    const cleared = stage;
+    startStage(stage+1);
+    openPanel(`STAGE ${cleared} CLEAR`, `次は STAGE ${stage}。\n（テンポ重視で短め設定）\n\nShift（集中）で避けやすくなる。`, "次へ", "最初から");
+    paused = true;
+    if(soundEnabled) bgm.pause();
+  }
+
+  function winGame(){
+    openPanel("ALL CLEAR", "10ステージ制覇！！\n\nあなたは脇おにぎり界の勇者。\n（のぞみ社長が無言で頷いています）", "もう一回", "最初から");
+    paused = true;
+    if(soundEnabled) bgm.pause();
+  }
+
+  function gameOver(){
+    openPanel("GAME OVER", `倒れてしまった…\n\nSTAGE ${stage} / 10\nSCORE ${score}\n\nヒント：Shiftで集中移動。\n弾の“隙間”に入る。`, "リトライ", "最初から");
+    paused = true;
+    if(soundEnabled) bgm.pause();
+  }
+
+  function togglePause(forceOpen=false){
+    if(forceOpen){
+      paused = true;
+      openPanel("PAUSE", "一時停止中。", "戻る", "最初から");
+      if(soundEnabled) bgm.pause();
+      return;
+    }
+    paused = !paused;
+    if(paused){
+      openPanel("PAUSE", "一時停止中。", "戻る", "最初から");
+      if(soundEnabled) bgm.pause();
+    } else {
+      closePanel();
+      if(soundEnabled) bgm.play().catch(()=>{});
+    }
+  }
+
+  pauseBtn.onclick = () => togglePause();
+  restartBtn.onclick = () => { resetGame(); if(soundEnabled) bgm.play().catch(()=>{}); paused=false; closePanel(); };
+
+  function beginGameFromUserGesture(){ if(soundEnabled) bgm.play().catch(()=>{}); }
+
+  pClose.onclick = () => { if(pTitle.textContent==="PAUSE") { paused=false; beginGameFromUserGesture(); } closePanel(); };
+  pPrimary.onclick = () => {
+    const t = pTitle.textContent;
+    if(t==="スタート" || t==="PAUSE" || t.includes("CLEAR")){
+      paused=false; closePanel(); beginGameFromUserGesture(); return;
+    }
+    location.reload();
+  };
+  pSecondary.onclick = () => { resetGame(); paused=true; openPanel("スタート", startText(), "開始", "最初から"); };
+
+  // ===== Main Loop =====
+  let last = performance.now();
+  requestAnimationFrame(loop);
+
+  function loop(now){
+    requestAnimationFrame(loop);
+    const dt = Math.min(0.033, (now-last)/1000);
+    last = now;
+
+    if(paused){ draw(); return; }
+
+    const isBoss = BOSS_STAGES.has(stage);
+
+    // spawns
+    if(!isBoss){
+      spawnAcc += sp.spawnRate * dt;
+      while(spawnAcc >= 1){
+        spawnAcc -= 1;
+        if(stage>=7 && Math.random()<0.22) spawnEnemy("tank");
+        else spawnEnemy("basic");
+      }
+    } else {
+      const addRate = (stage===5 ? 0.8 : 1.3);
+      spawnAcc += addRate * dt;
+      if(spawnAcc>=1){
+        spawnAcc=0;
+        const nonBoss = enemies.filter(e=>e.kind!=="boss").length;
+        const cap = (stage===5 ? 3 : 6);
+        if(nonBoss < cap){
+          spawnEnemy((stage>=7 && Math.random()<0.25) ? "tank" : "basic");
+        }
+      }
+    }
+
+    // move
+    const slow = keys.has("shift");
+    player.slow = slow;
+    const speed = slow ? 220 : 360;
+
+    let vx=0, vy=0;
+    if(keys.has("arrowup")||keys.has("w")) vy -= 1;
+    if(keys.has("arrowdown")||keys.has("s")) vy += 1;
+    if(keys.has("arrowleft")||keys.has("a")) vx -= 1;
+    if(keys.has("arrowright")||keys.has("d")) vx += 1;
+    if(moveStick.active){ vx = moveStick.vx; vy = moveStick.vy; }
+
+    const l = Math.hypot(vx,vy) || 1;
+    vx = (vx/l) * speed; vy = (vy/l) * speed;
+
+    player.x = clamp(player.x + vx*dt, 24, innerWidth-24);
+    player.y = clamp(player.y + vy*dt, 24, innerHeight-24);
+
+    // fire
+    player.fireCD -= dt;
+    const fireInterval = 1 / sp.playerFire;
+    if(player.fireCD <= 0){
+      player.fireCD = fireInterval;
+      playerShoot();
+    }
+
+    // bullets update
+    for(let i=bullets.length-1;i>=0;i--){
+      const b=bullets[i];
+      b.x += b.vx*dt; b.y += b.vy*dt; b.life -= dt;
+      if(b.life<=0 || b.x<-100||b.y<-100||b.x>innerWidth+100||b.y>innerHeight+100) bullets.splice(i,1);
+    }
+    for(let i=ebullets.length-1;i>=0;i--){
+      const b=ebullets[i];
+      b.x += b.vx*dt; b.y += b.vy*dt; b.life -= dt;
+      if(b.life<=0 || b.x<-140||b.y<-140||b.x>innerWidth+140||b.y>innerHeight+140) ebullets.splice(i,1);
+    }
+
+    // enemies update
+    for(let i=enemies.length-1;i>=0;i--){
+      const e=enemies[i];
+
+      if(e.kind==="boss"){
+        e.phase += dt;
+        e.x += Math.sin(e.phase*0.9) * (stage===5 ? 85 : 120) * dt;
+        e.y += Math.cos(e.phase*0.6) * (stage===5 ? 35 : 50) * dt;
+        e.x = clamp(e.x, 90, innerWidth-90);
+        e.y = clamp(e.y, 70, innerHeight*0.45);
+      } else {
+        let dx=player.x-e.x, dy=player.y-e.y;
+        const ll=Math.hypot(dx,dy)||1;
+        dx/=ll; dy/=ll;
+        e.phase += dt;
+        const weave = (e.kind==="tank"?0.55:1.0);
+        const wx = Math.sin(e.phase*2.2)*0.35*weave;
+        const wy = Math.cos(e.phase*1.8)*0.35*weave;
+        e.x += (dx+wx)*e.speed*dt;
+        e.y += (dy+wy)*e.speed*dt;
+      }
+
+      e.shootCD -= dt;
+      const shootChance = sp.bulletRate * (e.kind==="tank"?1.2:1.0) * (e.kind==="boss"?2.2:1.0);
+      if(e.shootCD<=0){
+        e.shootCD = 0.35 + Math.random()*0.55;
+        if(Math.random() < shootChance) enemyShoot(e);
+      }
+
+      // touch damage
+      const rr = player.r + e.r;
+      if(dist2(player.x,player.y,e.x,e.y) < rr*rr){
+        if(player.inv<=0){
+          player.hp -= (e.kind==="boss" ? (stage===5?15:20) : (e.kind==="tank"?14:10));
+          player.inv = 0.65;
+          spawnParticle(player.x, player.y, 10);
+        }
+        const dx=player.x-e.x, dy=player.y-e.y;
+        const ll=Math.hypot(dx,dy)||1;
+        player.x = clamp(player.x + (dx/ll)*22, 24, innerWidth-24);
+        player.y = clamp(player.y + (dy/ll)*22, 24, innerHeight-24);
+      }
+    }
+
+    // player bullets vs enemies
+    for(let bi=bullets.length-1;bi>=0;bi--){
+      const b=bullets[bi];
+      let hit=false;
+      for(let ei=enemies.length-1;ei>=0;ei--){
+        const e=enemies[ei];
+        const rr=b.r+e.r;
+        if(dist2(b.x,b.y,e.x,e.y) < rr*rr){
+          const dmg = (stage>=8?2:1) + (stage>=6?1:0);
+          e.hp -= dmg;
+          hit=true;
+          spawnParticle(b.x,b.y,3);
+
+          if(e.hp<=0){
+            spawnParticle(e.x,e.y, e.kind==="boss"?70:18);
+            score += (e.kind==="boss" ? (stage===5?3000:7000) : (e.kind==="tank"?220:120));
+            if(e.kind!=="boss") stageKills++;
+            enemies.splice(ei,1);
+          }
+          break;
+        }
+      }
+      if(hit) bullets.splice(bi,1);
+    }
+
+    // enemy bullets vs player
+    for(let i=ebullets.length-1;i>=0;i--){
+      const b=ebullets[i];
+      const rr=b.r+player.r;
+      if(dist2(b.x,b.y,player.x,player.y) < rr*rr){
+        ebullets.splice(i,1);
+        if(player.inv<=0){
+          player.hp -= (stage>=9?12:9);
+          player.inv = 0.7;
+          spawnParticle(player.x,player.y,12);
+        }
+      }
+    }
+
+    // particles
+    for(let i=particles.length-1;i>=0;i--){
+      const p=particles[i];
+      p.x += p.vx*dt; p.y += p.vy*dt;
+      p.vx *= (1-3*dt); p.vy *= (1-3*dt);
+      p.life -= dt;
+      if(p.life<=0) particles.splice(i,1);
+    }
+
+    player.inv = Math.max(0, player.inv-dt);
+
+    // clear check
+    if(isBoss){
+      const bossAlive = enemies.some(e=>e.kind==="boss");
+      if(!bossAlive){
+        if(stage===10) winGame();
+        else nextStage();
+      }
+    } else {
+      if(stageKills >= stageTarget) nextStage();
+    }
+
+    if(player.hp<=0) gameOver();
+
+    updateHUD();
+    draw();
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,innerWidth,innerHeight);
+
+    // background cover
+    if(bgImg._ok){
+      const cw=innerWidth, ch=innerHeight;
+      const iw=bgImg.naturalWidth||1, ih=bgImg.naturalHeight||1;
+      const scale=Math.max(cw/iw, ch/ih);
+      const dw=iw*scale, dh=ih*scale;
+      const dx=(cw-dw)/2, dy=(ch-dh)/2;
+      ctx.drawImage(bgImg, dx, dy, dw, dh);
+      ctx.fillStyle="#00000055";
+      ctx.fillRect(0,0,cw,ch);
+    } else {
+      ctx.fillStyle="#000"; ctx.fillRect(0,0,innerWidth,innerHeight);
+    }
+
+    // enemies
+    for(const e of enemies){
+      if(e.kind==="boss"){
+        // (数値はHUDで出すのでここはバーだけ残す)
+        const w=220, h=10;
+        ctx.fillStyle="#000000aa";
+        ctx.fillRect(innerWidth/2-w/2, 18, w, h);
+        ctx.fillStyle="#ffffffaa";
+        ctx.fillRect(innerWidth/2-w/2, 18, w*(e.hp/e.maxhp), h);
+
+        if(e.sprite && e.sprite._ok){
+          const size=e.r*2.1;
+          ctx.drawImage(e.sprite, e.x-size/2, e.y-size/2, size, size);
+        } else {
+          ctx.fillStyle="#222"; ctx.beginPath(); ctx.arc(e.x,e.y,e.r,0,Math.PI*2); ctx.fill();
+          ctx.strokeStyle="#ffffff22"; ctx.lineWidth=2; ctx.stroke();
+        }
+        continue;
+      }
+
+      const img=e.sprite;
+      if(img && img._ok){
+        const size=e.r*2.0;
+        ctx.drawImage(img, e.x-size/2, e.y-size/2, size, size);
+      } else {
+        ctx.fillStyle="#151515"; ctx.beginPath(); ctx.arc(e.x,e.y,e.r,0,Math.PI*2); ctx.fill();
+        ctx.strokeStyle="#ffffff22"; ctx.lineWidth=2; ctx.stroke();
+      }
+
+      if(e.kind==="tank"){
+        const w=70, h=7;
+        ctx.fillStyle="#000000aa"; ctx.fillRect(e.x-w/2, e.y-e.r-14, w, h);
+        ctx.fillStyle="#ffffffaa"; ctx.fillRect(e.x-w/2, e.y-e.r-14, w*(e.hp/e.maxhp), h);
+      }
+    }
+
+    // player bullets
+    for(const b of bullets){
+      if(playerImg._ok) ctx.drawImage(playerImg, b.x-10, b.y-10, 20, 20);
+      else { ctx.fillStyle="#fff"; ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fill(); }
+    }
+
+    // enemy bullets
+    for(const b of ebullets){
+      ctx.fillStyle="#ffffffcc";
+      ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle="#000000aa"; ctx.lineWidth=2; ctx.stroke();
+    }
+
+    // particles
+    ctx.fillStyle="#ffffffaa";
+    for(const p of particles) ctx.fillRect(p.x, p.y, 2, 2);
+
+    // player
+    if(playerImg._ok){
+      const size=46;
+      ctx.drawImage(playerImg, player.x-size/2, player.y-size/2, size, size);
+    } else {
+      ctx.fillStyle="#fff"; ctx.beginPath(); ctx.arc(player.x,player.y,player.r,0,Math.PI*2); ctx.fill();
+    }
+
+    // rings
+    if(player.inv>0){
+      ctx.strokeStyle="#ffffff88"; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(player.x,player.y,player.r+10,0,Math.PI*2); ctx.stroke();
+    }
+    if(player.slow){
+      ctx.strokeStyle="#ffffff55"; ctx.lineWidth=1;
+      ctx.beginPath(); ctx.arc(player.x,player.y,56,0,Math.PI*2); ctx.stroke();
+    }
+
+    // progress
+    ctx.fillStyle="#ffffffcc"; ctx.font="12px system-ui";
+    if(BOSS_STAGES.has(stage)){
+      ctx.fillText(stage===5 ? "BOSS STAGE 5" : "BOSS STAGE 10", 18, innerHeight-18);
+    } else {
+      ctx.fillText(`撃破 ${stageKills}/${stageTarget}`, 18, innerHeight-18);
+    }
+  }
+
+  function startText(){
+    return [
+      "10ステージ制の脇おにぎりシューティング。",
+      "",
+      "・ボス: ステージ5=boss10.png / ステージ10=boss20.png",
+      "・敵: enemy1-4.png（ランダム）",
+      "・BGM/SE/背景は指定ファイルを使用",
+      "",
+      "★ボスHPは右上に数値表示",
+      "★テンポ重視で短め設定",
+      "Shift（集中）で低速移動！"
+    ].join("\\n");
+  }
+
+  function beginGameFromUserGesture(){ if(soundEnabled) bgm.play().catch(()=>{}); }
+
+  // init
+  resetGame();
+  openPanel("スタート", startText(), "開始", "最初から");
+
+})();
+</script>
+</body>
+</html>
